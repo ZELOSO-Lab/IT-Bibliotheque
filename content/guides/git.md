@@ -1,8 +1,8 @@
 ---
 title: Git 技術まとめ
 slug: git
-excerpt: Gitの基本用語と仕組み、Windowsでのインストールと初期設定（改行コード・日本語ファイル名・認証）、目的別の基本操作コマンド早見表と日常で使うコマンド、履歴の書き換え（過去のコミットメッセージの修正、他人名義になったコミットの修正）、ブランチ運用やコンフリクト解消のサンプル、よくあるエラーの対処、事故を防ぐ実務TipsとSVNからの移行の要点までを1ページにまとめました。
-updated: 2026-11-14
+excerpt: Gitの基本用語と仕組み、Windowsでのインストールと初期設定（改行コード・日本語ファイル名・認証）、目的別の基本操作コマンド早見表と日常で使うコマンド、ローカルリポジトリのリセット（resetの3モード・リモートと同じ状態に戻す・clean・reflogでの復旧）、履歴の書き換え（過去のコミットメッセージの修正、他人名義になったコミットの修正）、ブランチ運用やコンフリクト解消のサンプル、よくあるエラーの対処、事故を防ぐ実務TipsとSVNからの移行の要点までを1ページにまとめました。
+updated: 2026-12-03
 ---
 
 # Git 技術まとめ
@@ -149,6 +149,8 @@ git log --oneline -5
 | 直前のコミットを修正 | `git commit --amend` | push 前だけ |
 | 古いコミットのメッセージを修正 | `git rebase -i -r ハッシュ^` → `reword` | push 済みなら force push が必要 |
 | push 済みのコミットを打ち消す | `git revert ハッシュ` | 履歴を書き換えないので安全 |
+| ローカルをリモートと同じ状態に戻す | `git fetch origin` → `git reset --hard origin/main` | 未 push のコミットも消える。下の「ローカルリポジトリをリセットする」参照 |
+| 管理外のファイルを削除 | `git clean -n` → `git clean -fd` | `-n` で必ず先に確認 |
 | 誤操作の前に戻す | `git reflog` → `git reset --hard HEAD@{n}` | コミットしたものはほぼ取り戻せる |
 | 誰がその行を変えたか | `git blame ファイル` | `-L 10,20` で行範囲を指定 |
 | 特定のコミットだけ取り込む | `git cherry-pick ハッシュ` | 別ブランチの修正を移す |
@@ -228,6 +230,140 @@ git grep "TODO"                       # 管理下のファイルを検索
 | push 済みのコミットを打ち消す | `git revert a1b2c3d` | 打ち消しコミットを作るので安全 |
 | 管理外のファイルを削除 | `git clean -n`（確認）→ `git clean -fd` | `-n` で必ず先に確認 |
 | 消したコミットを探す | `git reflog` | 約90日分の HEAD の移動履歴 |
+
+### ローカルリポジトリをリセットする
+
+「手元がぐちゃぐちゃになったので、きれいな状態からやり直したい」ときの方法です。**どこまで戻したいか**で使うコマンドが変わります。まず下の表で選び、実行前に必ず「退避とバックアップ」をしてください。
+
+| 戻したいもの | コマンド | 消えるもの |
+| --- | --- | --- |
+| ファイル1つの変更だけ | `git restore ファイル` | そのファイルの未コミットの変更 |
+| `git add` だけ取り消す | `git restore --staged .` | なし（変更はファイルに残る） |
+| 直前のコミットをやり直す | `git reset --soft HEAD~1` | なし（変更はステージに残る） |
+| コミットと add を取り消す | `git reset HEAD~1`（`--mixed`） | なし（変更はファイルに残る） |
+| 未コミットの変更をすべて捨てる | `git reset --hard HEAD` | 管理下ファイルの未コミットの変更 |
+| リモートと完全に同じにする | `git fetch origin` → `git reset --hard origin/ブランチ名` | 未 push のコミットと未コミットの変更 |
+| 管理外のファイルも消す | `git clean -n`（確認）→ `git clean -fd` | 未追跡のファイル・フォルダ |
+
+#### 実行前に：退避とバックアップ
+
+`--hard` と `git clean` は、**コミットしていない変更を Git の記録に残さず消します**。あとで `git reflog` を見ても戻せないので、残す可能性が少しでもあれば先に退避します。
+
+```sh
+git status                                  # 今のブランチと、消える変更を確認
+git stash push -u -m "リセット前の退避"     # 未コミットの変更を退避（-u で未追跡ファイルも）
+git branch backup/before-reset              # 今のコミットに目印を付ける（不要になったら git branch -D）
+```
+
+- `git stash -u` は `.gitignore` 対象（`.env`・ローカル設定など）を含みません。それも残すなら `-a` を付けるか、フォルダごとコピーします
+- 退避した変更は `git stash list` で確認し、`git stash pop` で戻せます。不要なら `git stash drop`
+- IDE が裏で Git を操作していると失敗しやすいので、ビルドや自動 fetch を止めてから実行します
+
+#### git reset の3つのモード（--soft / --mixed / --hard）
+
+`git reset` は「今のブランチを指定したコミットまで戻す」コマンドです。モードによって、ステージ（add した内容）と作業ツリー（実際のファイル）をどこまで一緒に戻すかが違います。
+
+| モード | ブランチの位置（HEAD） | ステージ | 作業ツリー（ファイル） | 使いどころ |
+| --- | --- | --- | --- | --- |
+| `--soft` | 戻る | そのまま | そのまま | 複数のコミットを1つにまとめ直す、メッセージから作り直す |
+| `--mixed`（既定） | 戻る | 戻る | そのまま | add をやり直す、コミットを分け直す |
+| `--hard` | 戻る | 戻る | 戻る | 変更ごと捨てて、そのコミットの状態にする |
+
+```sh
+git reset --soft HEAD~1     # 直前のコミットを取り消す。変更はステージに残る（すぐ commit し直せる）
+git reset HEAD~1            # = --mixed。変更はファイルに残り、add 前の状態になる
+git reset --hard HEAD~1     # 直前のコミットも、その変更も捨てる
+git reset --hard HEAD       # コミットはそのまま。未コミットの変更だけ捨てる
+git reset --soft HEAD~3     # 直近3コミットを1つにまとめ直す（続けて git commit）
+```
+
+- `HEAD~1` は1つ前、`HEAD~3` は3つ前のコミットです。ハッシュ（`git reset --hard a1b2c3d`）でも指定できます
+- **push 済みのコミットは reset で消さない**。リモートと履歴が食い違い、次の push が拒否されます。共有ブランチの取り消しは `git revert` を使います
+- Windows のコマンドプロンプトでは `^` が特殊文字のため、`HEAD^` より `HEAD~1` を使うと安全です
+
+#### リモートと同じ状態に戻す
+
+ローカルで試行錯誤してわからなくなった、pull でおかしなマージをした、というときに「サーバーにある最新の状態」へ丸ごと戻す手順です。
+
+```sh
+git fetch origin                            # リモートの最新を取得（忘れると古い状態に戻る）
+git status                                  # 今いるブランチ名と ahead / behind を確認
+git log --oneline origin/main..HEAD         # 消える未 push のコミット（何も出なければ消えるコミットなし）
+git branch backup/before-reset              # 未 push のコミットを残す目印
+git reset --hard origin/main                # 今いるブランチをリモートの main と同じにする
+git clean -n                                # 残っている未追跡ファイルを確認
+git clean -fd                               # 確認できたら削除
+```
+
+- `origin/main` の部分は**今いるブランチに合わせます**（`feature/login` にいるなら `origin/feature/login`）。追跡先が設定済みなら `git reset --hard @{u}` でも同じです
+- `git reset --hard` だけでは**未追跡ファイル（新しく作って一度も add していないファイル）は残ります**。完全にきれいにするには `git clean` まで行います
+- 未 push のコミットを続けたいときは、上の `backup/before-reset` をそのまま作業ブランチとして使えます（`git switch backup/before-reset`）
+- `.git` 内のエラーが続くなどリポジトリそのものが壊れた場合は、別フォルダに `git clone` し直し、必要なファイルだけ移すほうが早くて確実です
+
+#### 未追跡ファイルを削除する（git clean）
+
+```sh
+git clean -n          # 削除対象の一覧を表示（実際には消さない）。必ず最初に実行
+git clean -fd         # 未追跡のファイルとフォルダを削除
+git clean -fdx        # .gitignore 対象（ビルド成果物・.env・IDE 設定など）も削除
+git clean -fdX        # .gitignore 対象だけ削除（ビルド成果物の掃除）
+git clean -i          # 対話式で選びながら削除
+git clean -fd src/    # 指定したフォルダの中だけ削除
+```
+
+- `-f` は「本当に消す」指定で、付けないと何もしません（`clean.requireForce` の既定）
+- 削除したファイルは**ごみ箱に入らず、Git でも戻せません**。`-n` の一覧に必要なファイルがあれば、先にコミットか退避をします
+- `-x` は `.env`・ローカル接続設定・`node_modules` まで消します。手順書に `-x` が書かれていても、自分の環境で消えて困るものがないか確認してから使います
+
+#### ファイル単位で取り消す（git restore / git checkout）
+
+リポジトリ全体ではなく、特定のファイルだけを戻す方法です。`git restore` は Git 2.23 で追加されたコマンドで、古い記事では `git checkout` が使われています。どちらも使えます。
+
+```sh
+git restore src/login.ts                        # 作業ツリーの変更を捨てる（最後に add した状態へ）
+git restore --staged src/login.ts               # add を取り消す（変更はファイルに残る）
+git restore --staged --worktree src/login.ts    # add も変更もまとめて捨てる（最新コミットの状態へ）
+git restore --source=origin/main src/login.ts   # リモートの main の版に戻す
+git restore --source=a1b2c3d src/login.ts       # 特定コミットの版に戻す
+git restore .                                   # カレント以下の変更をすべて捨てる
+```
+
+| 新しい書き方（git restore） | 古い書き方（同じ意味） |
+| --- | --- |
+| `git restore ファイル` | `git checkout -- ファイル` |
+| `git restore --staged ファイル` | `git reset HEAD ファイル` |
+| `git restore --source=ハッシュ --staged --worktree ファイル` | `git checkout ハッシュ -- ファイル` |
+
+- `git checkout` では `--` を付けます。付けないと、ファイル名と同じ名前のブランチがあるときにブランチの切り替えと解釈されます
+- `git restore ファイル` は「最後に add した状態」に戻ります。add 済みの変更まで捨てたいときは `--staged --worktree` を付けます
+
+#### 失敗したときに戻す（git reflog）
+
+`git reflog` は、HEAD（今いる場所）が動いた履歴の記録です。reset・rebase・amend で「コミットが消えた」ように見えても、**コミットしたものはここから取り戻せます**。
+
+```sh
+git reflog -10
+# 1a2b3c4 HEAD@{0}: reset: moving to origin/main
+# 9f8e7d6 HEAD@{1}: commit: ログイン画面に入力チェックを追加
+# 5d6e7f8 HEAD@{2}: commit: 受注一覧に件数表示を追加
+
+git reset --hard HEAD@{1}             # reset する前の状態に戻る
+git branch restore/lost 9f8e7d6       # またはハッシュからブランチを作って取り出す
+git reset --hard ORIG_HEAD            # 直前の reset / merge / rebase の前に戻る（直後だけ有効）
+git fsck --lost-found                 # add だけしてコミットせず消えた内容を探す（最後の手段）
+```
+
+| 状況 | 戻せるか | 方法 |
+| --- | --- | --- |
+| `reset --hard` でコミットが消えた | 戻せる | `git reflog` → `git reset --hard HEAD@{n}` |
+| rebase・amend を失敗した | 戻せる | `git reflog` で操作前を探す。直後なら `ORIG_HEAD` |
+| ブランチを `git branch -D` で消した | 戻せる | `git reflog` でハッシュを探し `git branch 名前 ハッシュ` |
+| add したが、コミット前に `reset --hard` した | 運が良ければ | `git fsck --lost-found` で `.git/lost-found` に書き出して探す |
+| add もせずに `reset --hard` / `restore` で捨てた | 戻せない | エディターや IDE のローカル履歴を探す |
+| `git clean` で消した未追跡ファイル | 戻せない | バックアップや OS の復元機能を探す |
+
+- reflog は手元のリポジトリだけの記録で、push も clone もされません。どこからも参照されなくなったコミットは既定で約30日後に削除されるので、気づいたら早めに取り出します
+- 慌てて操作を重ねると reflog の番号がずれます。**まず `git reflog` を見て、ハッシュでブランチを作ってから**落ち着いて直すのが安全です
 
 ### 履歴を整える（push 前の自分のブランチ）
 
